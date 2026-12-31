@@ -1,27 +1,33 @@
 #pragma once
 
-#include <Windows.h>
-#include <windowsx.h>
-#include <Uxtheme.h>
-#include <ShlObj.h>
-#include <commoncontrols.h>
-
-#pragma comment(lib, "uxtheme.lib")
-
 
 struct FILELIST {
-	HICON hicon;
-	TCHAR *pszdisp;
-	TCHAR *pszpath1;
+	TCHAR *pszname;
+	TCHAR *pszpath;
 	TCHAR *pszpath2;
-
-	INT nfldr;
+	BOOL bfolder;
+	INT nfolder;
 	INT nfile;
-	BOOL bfldr;
-	BOOL bshow;
+	INT iicon;
+
 	FILELIST *pfl;
 };
 
+struct TILELIST {
+	TCHAR szname[40];
+	TCHAR szpath[MAX_PATH];
+	INT cchname;
+	INT cchpath;
+	INT iicon;
+};
+
+struct TEXTLIST {
+	TCHAR str[40];
+	INT len;
+};
+
 HRESULT CreatePane();
+void MovePane();
 void ShowPane();
 void ClosePane();
+void FillColor(HDC, RECT *, BOOL, INT);

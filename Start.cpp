@@ -1,32 +1,42 @@
+#include <Windows.h>
+#include <Uxtheme.h>
+#include <ShlObj.h>
 #include "Start.h"
 #include "Pane.h"
 #include "Resource.h"
 
 
 extern HINSTANCE hDllInst;
-extern BOOL fDisableMetro;
-extern BOOL fHideTrayShowDesktop;
-HWND hStartWnd = NULL;
-HWND hRebarWnd = NULL;
-HWND hTaskbarWnd = NULL;
-HWND hSyslistWnd = NULL;
-HWND hTrayShowDesktopWnd = NULL;
+extern TCHAR szImsspKey[];
+DWORD dwOSVersion;
+DWORD dwThemeMode;
+FLOAT fDpi;
+HWND hStartWnd;
+HWND hRebarWnd;
+HWND hTaskbarWnd;
+HWND hOrigStartWnd;
+HWND hTrayNotifyWnd;
+BOOL bDisableMetro;
 
-ATOM atomStart = 0;
-HWND hProgmanWnd = NULL;
-HWND hNetworkWnd = NULL;
-HWND hOrigStartWnd = NULL;
-BOOL fEnterDesktop = FALSE;
-BOOL fStartEnabled = TRUE;
-BOOL fMouseLeftWnd = TRUE;
-BOOL fPreShowDesktop = TRUE;
-HICON hStartIcon16 = NULL;
-HICON hStartIcon32 = NULL;
-WNDPROC wpOrigRebarProc = NULL;
-WNDPROC wpOrigTaskbarProc = NULL;
-WNDPROC wpOrigProgmanProc = NULL;
-WNDPROC wpOrigNetworkProc = NULL;
-WNDPROC wpOrigTrayShowDesktopProc = NULL;
+ATOM wStartAtom;
+HWND hProgmanWnd;
+HWND hTrayNetworkWnd;
+HWND hTrayDesktopWnd;
+HMENU hWinXMenu;
+HICON hStartIcon16;
+HICON hStartIcon32;
+INT nStartWidth;
+INT nStartHeight;
+INT nIconWidth16;
+INT nIconWidth32;
+BOOL bHoverStart;
+BOOL bDisableStart;
+BOOL bEnterDesktop;
+WNDPROC wpOrigRebarProc;
+WNDPROC wpOrigTaskbarProc;
+WNDPROC wpOrigProgmanProc;
+WNDPROC wpOrigTrayNetworkProc;
+WNDPROC wpOrigTrayDesktopProc;
 
 
 // Start
@@ -43,62 +53,94 @@ void OnRebarWindowPosChanged(LPARAM);
 // Taskbar
 static LRESULT CALLBACK TaskbarProc(HWND, UINT, WPARAM, LPARAM);
 void OnTaskbarEnterDesktop();
-void OnTaskbarSetWindowProc();
+void OnTaskbarSetWindowProc(UINT);
 void OnTaskbarShowEdgeui(BOOL);
 
 // Progman
 static LRESULT CALLBACK ProgmanProc(HWND, UINT, WPARAM, LPARAM);
 
-// Network
-static LRESULT CALLBACK NetworkProc(HWND, UINT, WPARAM, LPARAM);
+// TrayNetwork
+static LRESULT CALLBACK TrayNetworkProc(HWND, UINT, WPARAM, LPARAM);
 
-// TrayShowDesktop
-static LRESULT CALLBACK TrayShowDesktopProc(HWND, UINT, WPARAM, LPARAM);
+// TrayDesktop
+static LRESULT CALLBACK TrayDesktopProc(HWND, UINT, WPARAM, LPARAM);
 
 
 HRESULT CreateStart(HWND hWnd)
 {
-	HWND htray;
+	PROC fn;
+	HMODULE hmod;
+	RTL_OSVERSIONINFOW ver;
+	HDC hdc;
+	DWORD cb;
+	TCHAR sz[2];
 	WNDCLASSEX wcex;
+
+	if (hStartWnd)
+		return S_FALSE;
 
 	hRebarWnd = hWnd;
 	hTaskbarWnd = GetParent(hWnd);
+	
+	hmod = GetModuleHandle(TEXT("ntdll.dll"));
+	if (hmod)
+	{
+		fn = GetProcAddress(hmod, "RtlGetVersion");
+		if (fn)
+		{
+			ZeroMemory(&ver, sizeof(RTL_OSVERSIONINFOW));
+			ver.dwOSVersionInfoSize = sizeof(RTL_OSVERSIONINFOW);
+			((NTSTATUS(WINAPI *)(PRTL_OSVERSIONINFOW))fn)(&ver);
+			dwOSVersion = ver.dwMajorVersion;
+		}
+	}
 
-	htray = FindWindowEx(hTaskbarWnd, NULL, TEXT("TrayNotifyWnd"), NULL);
-	if (!htray)
-		return E_FAIL;
-
-	hTrayShowDesktopWnd = FindWindowEx(htray, NULL,
-		TEXT("TrayShowDesktopButtonWClass"), NULL);
-	if (!hTrayShowDesktopWnd)
-		return E_FAIL;
-
-	wpOrigTrayShowDesktopProc = (WNDPROC)SetWindowLongPtr(hTrayShowDesktopWnd,
-		GWLP_WNDPROC, (LONG_PTR)TrayShowDesktopProc);
-	if (!wpOrigTrayShowDesktopProc)
-		return E_FAIL;
+	fDpi = 1.0f;
+	hdc = GetDC(NULL);
+	if (hdc)
+	{
+		fDpi = GetDeviceCaps(hdc, LOGPIXELSX) / 96.0f;
+		ReleaseDC(NULL, hdc);
+	}
+	nStartWidth = (int)(48 * fDpi);
+	nStartHeight = 40 * (int)fDpi;
+	nIconWidth16 = 16 * (int)fDpi;
+	nIconWidth32 = dwOSVersion>6 ? 24 : 32;
+	nIconWidth32 = nIconWidth32 * (int)fDpi;
+	
+	cb = sizeof(sz);
+	sz[0] = TEXT('\0');
+	RegGetValue(HKEY_CURRENT_USER, szImsspKey, NULL, RRF_RT_REG_SZ, NULL, &sz, &cb);
+	if (sz[0] == TEXT('\\'))
+		bDisableMetro = TRUE;
 
 	hOrigStartWnd = FindWindowEx(hTaskbarWnd, NULL, TEXT("Start"), NULL);
 	if (hOrigStartWnd)
 		ShowWindow(hOrigStartWnd, SW_HIDE);
 
+	hTrayNotifyWnd = FindWindowEx(hTaskbarWnd, NULL, TEXT("TrayNotifyWnd"), NULL);
+	if (hTrayNotifyWnd && dwOSVersion>6)
+		hTrayDesktopWnd = FindWindowEx(hTrayNotifyWnd, NULL,
+			TEXT("TrayShowDesktopButtonWClass"), NULL);
+	if (hTrayDesktopWnd)
+		wpOrigTrayDesktopProc = (WNDPROC)SetWindowLongPtr(hTrayDesktopWnd,
+			GWLP_WNDPROC, (LONG_PTR)TrayDesktopProc);
+
 	wpOrigRebarProc = (WNDPROC)SetWindowLongPtr(hRebarWnd, GWLP_WNDPROC,
 		(LONG_PTR)RebarProc);
 	if (!wpOrigRebarProc)
 		return E_FAIL;
-
 	wpOrigTaskbarProc = (WNDPROC)SetWindowLongPtr(hTaskbarWnd, GWLP_WNDPROC,
 		(LONG_PTR)TaskbarProc);
 	if (!wpOrigTaskbarProc)
 		return E_FAIL;
 
 	hStartIcon16 = (HICON)LoadImage(hDllInst, MAKEINTRESOURCE(IDI_START),
-		IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
+		IMAGE_ICON, nIconWidth16, nIconWidth16, LR_DEFAULTCOLOR);
 	if (!hStartIcon16)
 		return E_FAIL;
-
 	hStartIcon32 = (HICON)LoadImage(hDllInst, MAKEINTRESOURCE(IDI_START),
-		IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR);
+		IMAGE_ICON, nIconWidth32, nIconWidth32, LR_DEFAULTCOLOR);
 	if (!hStartIcon32)
 		return E_FAIL;
 
@@ -114,12 +156,12 @@ HRESULT CreateStart(HWND hWnd)
 	wcex.lpszClassName	= TEXT("Start");
 	wcex.lpszMenuName	= NULL;
 	wcex.style			= CS_VREDRAW | CS_HREDRAW;
-	atomStart = RegisterClassEx(&wcex);
-	if (!atomStart)
+	wStartAtom = RegisterClassEx(&wcex);
+	if (!wStartAtom)
 		return E_FAIL;
 
-	hStartWnd = CreateWindowEx(0, TEXT("Start"), NULL,
-		WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+	hStartWnd = CreateWindowEx(0, MAKEINTATOM(wStartAtom),
+		NULL, WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
 		0, 0, 0, 0, hTaskbarWnd, NULL, hDllInst, NULL);
 	if (!hStartWnd)
 		return E_FAIL;
@@ -127,16 +169,17 @@ HRESULT CreateStart(HWND hWnd)
 	return CreatePane();
 }
 
-void ShowStart(BOOL fShow, DWORD dwBandID)
+void ShowStart(BOOL bShow, DWORD dwBandID)
 {
 	LRESULT index;
 
-	index = SendMessage(hRebarWnd, RB_IDTOINDEX, dwBandID, 0);
-	SendMessage(hRebarWnd, RB_SHOWBAND, index, FALSE); //hide this band
-	SendMessage(hTaskbarWnd, WM_SIZE, 0, 0);
-
 	if (hStartWnd)
-		ShowWindow(hStartWnd, fShow ? SW_SHOW : SW_HIDE);
+	{
+		index = SendMessage(hRebarWnd, RB_IDTOINDEX, dwBandID, 0);
+		SendMessage(hRebarWnd, RB_SHOWBAND, index, FALSE); //hide this band
+		SendMessage(hTaskbarWnd, WM_SIZE, 0, 0);
+		ShowWindow(hStartWnd, bShow ? SW_SHOW : SW_HIDE);
+	}
 }
 
 void UpdateStart()
@@ -157,11 +200,10 @@ void CloseStart()
 		DestroyWindow(hStartWnd);
 		hStartWnd = NULL;
 	}
-
-	if (atomStart)
+	if (wStartAtom)
 	{
-		UnregisterClass(TEXT("Start"), hDllInst);
-		atomStart = 0;
+		UnregisterClass(MAKEINTATOM(wStartAtom), hDllInst);
+		wStartAtom = 0;
 	}
 
 	if (hStartIcon32)
@@ -169,34 +211,41 @@ void CloseStart()
 		DestroyIcon(hStartIcon32);
 		hStartIcon32 = NULL;
 	}
-
 	if (hStartIcon16)
 	{
 		DestroyIcon(hStartIcon16);
 		hStartIcon16 = NULL;
 	}
-
-	if (wpOrigNetworkProc)
+	if (hWinXMenu)
 	{
-		SetWindowLongPtr(hNetworkWnd, GWLP_WNDPROC,
-			(LONG_PTR)wpOrigNetworkProc);
-		wpOrigNetworkProc = NULL;
+		DestroyMenu(hWinXMenu);
+		hWinXMenu = NULL;
 	}
-
+	
+	if (wpOrigTrayDesktopProc)
+	{
+		SetWindowLongPtr(hTrayDesktopWnd, GWLP_WNDPROC,
+			(LONG_PTR)wpOrigTrayDesktopProc);
+		wpOrigTrayDesktopProc = NULL;
+	}
+	if (wpOrigTrayNetworkProc)
+	{
+		SetWindowLongPtr(hTrayNetworkWnd, GWLP_WNDPROC,
+			(LONG_PTR)wpOrigTrayNetworkProc);
+		wpOrigTrayNetworkProc = NULL;
+	}
 	if (wpOrigProgmanProc)
 	{
 		SetWindowLongPtr(hProgmanWnd, GWLP_WNDPROC,
 			(LONG_PTR)wpOrigProgmanProc);
 		wpOrigProgmanProc = NULL;
 	}
-
 	if (wpOrigTaskbarProc)
 	{
 		SetWindowLongPtr(hTaskbarWnd, GWLP_WNDPROC,
 			(LONG_PTR)wpOrigTaskbarProc);
 		wpOrigTaskbarProc = NULL;
 	}
-
 	if (wpOrigRebarProc)
 	{
 		SetWindowLongPtr(hRebarWnd, GWLP_WNDPROC,
@@ -209,18 +258,8 @@ void CloseStart()
 		ShowWindow(hOrigStartWnd, SW_SHOW);
 		hOrigStartWnd = NULL;
 	}
-	
-	if (wpOrigTrayShowDesktopProc)
-	{
-		SetWindowLongPtr(hTrayShowDesktopWnd, GWLP_WNDPROC,
-			(LONG_PTR)wpOrigTrayShowDesktopProc);
-		wpOrigTrayShowDesktopProc = NULL;
-
-		InvalidateRect(hTrayShowDesktopWnd, NULL, TRUE);
-	}
 
 	OnTaskbarShowEdgeui(TRUE);
-
 	PostMessage(hTaskbarWnd, WM_SIZE, 0, 0);
 	PostMessage(hTaskbarWnd, WM_TIMER, 24, 0); //explorer release unuse dll
 }
@@ -235,25 +274,25 @@ static LRESULT CALLBACK StartProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lP
 	case WM_PAINT:
 		OnStartPaint();
 		break;
-	case WM_THEMECHANGED:
-		InvalidateRect(hWnd, NULL, TRUE);
-		break;
 	case WM_ENABLE:
-		fStartEnabled = (BOOL)wParam;
-		InvalidateRect(hWnd, NULL, TRUE);
-		break;
-	case WM_MOUSELEAVE:
-		fMouseLeftWnd = TRUE;
+		bDisableStart = !wParam;
 		InvalidateRect(hWnd, NULL, TRUE);
 		break;
 	case WM_MOUSEMOVE:
 		OnStartMouseMove();
+		break;
+	case WM_MOUSELEAVE:
+		bHoverStart = FALSE;
+		InvalidateRect(hWnd, NULL, TRUE);
 		break;
 	case WM_LBUTTONDOWN:
 		ShowPane();
 		break;
 	case WM_RBUTTONUP:
 		OnStartRButtonUp();
+		break;
+	case WM_THEMECHANGED:
+		InvalidateRect(hWnd, NULL, TRUE);
 		break;
 	default:
 		return DefWindowProc(hWnd, uMsg, wParam, lParam);
@@ -269,8 +308,8 @@ void OnStartPaint()
 	RECT rc;
 	HDC hbufdc;
 	HPAINTBUFFER hbufpt;
-	int x, y, w;
 	HICON hicon;
+	int x, y, w;
 
 	hdc = BeginPaint(hStartWnd, &ps);
 	if (hdc)
@@ -279,22 +318,16 @@ void OnStartPaint()
 		hbufpt = BeginBufferedPaint(hdc, &rc, BPBF_TOPDOWNDIB, NULL, &hbufdc);
 		if (hbufpt)
 		{
-			DrawThemeParentBackground(hStartWnd, hbufdc, &rc);
-
-			if (!fStartEnabled)
-				BufferedPaintSetAlpha(hbufpt, &rc, 96);
-			else if (!fMouseLeftWnd)
-				BufferedPaintSetAlpha(hbufpt, &rc, 0);
-
-			w = rc.bottom < 32 ? 16 : 32;
+			DrawThemeParentBackground(hRebarWnd, hbufdc, &rc);
+			if (bDisableStart || bHoverStart)
+				FillColor(hbufdc, &rc, TRUE, bDisableStart ? 0 : 2);
+			hicon = rc.bottom < nStartHeight ? hStartIcon16 : hStartIcon32;
+			w = rc.bottom < nStartHeight ? nIconWidth16 : nIconWidth32;
 			x = (rc.right - w) / 2;
 			y = (rc.bottom - w) / 2;
-			hicon = rc.bottom < 32 ? hStartIcon16 : hStartIcon32;
 			DrawIconEx(hbufdc, x, y, hicon, w, w, 0, NULL, DI_NORMAL);
-
 			EndBufferedPaint(hbufpt, TRUE);
 		}
-
 		EndPaint(hStartWnd, &ps);
 	}
 }
@@ -303,14 +336,14 @@ void OnStartMouseMove()
 {
 	TRACKMOUSEEVENT tme;
 
-	if (fMouseLeftWnd)
+	if (!bHoverStart)
 	{
-		fMouseLeftWnd = FALSE;
+		bHoverStart = TRUE;
 		InvalidateRect(hStartWnd, NULL, TRUE);
 
 		tme.cbSize = sizeof(TRACKMOUSEEVENT);
 		tme.dwFlags = TME_LEAVE;
-		tme.dwHoverTime = 10;
+		tme.dwHoverTime = 100;
 		tme.hwndTrack = hStartWnd;
 		TrackMouseEvent(&tme);
 	}
@@ -318,18 +351,89 @@ void OnStartMouseMove()
 
 void OnStartRButtonUp()
 {
-	UINT umsg;
-	HWND hwnd;
+	static TCHAR szpath[16][MAX_PATH];
+	HRESULT hr;
+	TCHAR *psz;
+	HMODULE hmod;
+	TCHAR sz[80];
+	POINT pt;
+	UINT u;
+	int i, n;
 
-	umsg = RegisterWindowMessage(TEXT("SHELLHOOK"));
-	if (!umsg)
-		return;
+	psz = NULL;
 
-	hwnd = FindWindowEx(hRebarWnd, NULL, TEXT("MSTaskSwWClass"), NULL);
-	if (!hwnd)
-		return;
+	if (!hWinXMenu)
+	{
+		hr = SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DEFAULT, NULL, &psz);
+		if (FAILED(hr))
+			goto end;
+		n = lstrlen(psz);
+		if (n > 198)
+			goto end;
+		hmod = GetModuleHandle(TEXT("twinui.dll"));
+		if (!hmod)
+			goto end;
+		hWinXMenu = CreatePopupMenu();
+		if (!hWinXMenu)
+			goto end;
+		for (i=0; i<16; i++)
+		{
+			if (LoadString(hmod, i+10911, sz, 80))
+			{
+				AppendMenu(hWinXMenu, MF_STRING, i+1, sz);
 
-	PostMessage(hwnd, umsg, HSHELL_TASKMAN, 0); //show start screen or start menu
+				lstrcpy(&szpath[i][0], psz);
+				lstrcpy(&szpath[i][n], TEXT("\\Microsoft\\Windows\\WinX\\Group"));
+			}
+			if (i==9 || i==14)
+				AppendMenu(hWinXMenu, MF_SEPARATOR, 0, NULL);
+		}
+
+		n = n + 29;
+		if (dwOSVersion > 6)
+		{
+			lstrcpy(&szpath[0][n], TEXT("3\\10 - AppsAndFeatures.lnk"));
+			lstrcpy(&szpath[1][n], TEXT("3\\04-1 - NetworkStatus.lnk"));
+			lstrcpy(&szpath[2][n], TEXT("3\\08 - PowerAndSleep.lnk"));
+			lstrcpy(&szpath[4][n], TEXT("3\\06 - SystemAbout.lnk"));
+		}
+		else
+		{
+			lstrcpy(&szpath[0][n], TEXT("3\\10 - Programs and Features.lnk"));
+			lstrcpy(&szpath[1][n], TEXT("3\\04-1 - Network Connections.lnk"));
+			lstrcpy(&szpath[2][n], TEXT("3\\08 - Power Options.lnk"));
+			lstrcpy(&szpath[4][n], TEXT("3\\06 - System.lnk"));
+		}
+		lstrcpy(&szpath[3][n], TEXT("3\\07 - Event Viewer.lnk"));
+		lstrcpy(&szpath[5][n], TEXT("3\\05 - Device Manager.lnk"));
+		lstrcpy(&szpath[6][n], TEXT("3\\04 - Disk Management.lnk"));
+		lstrcpy(&szpath[7][n], TEXT("3\\03 - Computer Management.lnk"));
+		lstrcpy(&szpath[8][n], TEXT("3\\02 - Command Prompt.lnk"));
+		lstrcpy(&szpath[9][n], TEXT("3\\01 - Command Prompt.lnk"));
+		lstrcpy(&szpath[10][n], TEXT("2\\5 - Task Manager.lnk"));
+		lstrcpy(&szpath[11][n], TEXT("2\\4 - Control Panel.lnk"));
+		lstrcpy(&szpath[12][n], TEXT("2\\3 - Windows Explorer.lnk"));
+		lstrcpy(&szpath[13][n], TEXT("2\\2 - Search.lnk"));
+		lstrcpy(&szpath[14][n], TEXT("2\\1 - Run.lnk"));
+		lstrcpy(&szpath[15][n], TEXT("1\\1 - Desktop.lnk"));
+	}
+
+	if (hWinXMenu)
+	{
+		if (GetCursorPos(&pt))
+		{
+			SetForegroundWindow(hStartWnd);
+			u = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON;
+			i = TrackPopupMenu(hWinXMenu, u, pt.x, pt.y, 0, hStartWnd, NULL);
+			PostMessage(hStartWnd, WM_NULL, 0, 0);
+			if (i)
+				ShellExecute(NULL, NULL, szpath[i-1], NULL, NULL, SW_SHOW);
+		}
+	}
+
+end:
+	if (psz)
+		CoTaskMemFree(psz);
 }
 
 //
@@ -356,19 +460,20 @@ void OnRebarWindowPosChanging(LPARAM lParam)
 {
 	WINDOWPOS *p;
 
+	if (!lParam)
+		return;
+
 	p = (WINDOWPOS *)lParam;
 	if (p->x == 0)
 	{
 		p->cy += p->y;
-		p->y = 48;
+		p->y = nStartWidth;
 		p->cy -= p->y;
 	}
 	else
 	{
 		p->cx += p->x;
-		p->x = 48;
-		if (p->cy < 40)
-			p->x = 36;
+		p->x = nStartWidth;
 		p->cx -= p->x;
 	}
 }
@@ -377,6 +482,9 @@ void OnRebarWindowPosChanged(LPARAM lParam)
 {
 	WINDOWPOS *p;
 	int w, h;
+
+	if (!lParam)
+		return;
 
 	p = (WINDOWPOS *)lParam;
 	if (p->x == 0)
@@ -389,7 +497,6 @@ void OnRebarWindowPosChanged(LPARAM lParam)
 		w = p->x;
 		h = p->cy;
 	}
-
 	MoveWindow(hStartWnd, 0, 0, w, h, TRUE);
 }
 
@@ -400,23 +507,19 @@ static LRESULT CALLBACK TaskbarProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM 
 {
 	switch (uMsg)
 	{
-	case 0x0565: //win8.1 explorer launch will receive this
-		fPreShowDesktop = FALSE;
-		break;
-	case 0x0574:
-		if (lParam == 0x10000) //desktop has show will receive this
+	case 0x0590: //explorer launch will receive this
+		bEnterDesktop = !bDisableMetro;
 	case 0x0550: //this band launch will receive this
-	case 0x0590: //win8.0 and 8.1 explorer launch will receive this
-		OnTaskbarSetWindowProc();
-		break;
-	case 0x05b3: //win8.0 explorer launch will receive this
-		fEnterDesktop = !fDisableMetro;
+		OnTaskbarSetWindowProc(uMsg);
+		OnTaskbarShowEdgeui(FALSE);
 		break;
 	case 0x0579: //switch to start screen will receive this
 		OnTaskbarEnterDesktop();
 		break;
 	case 0x05ba: //show or hide pc settings will receive this
 	case 0x05bb: //show or hide start screen will receive this
+		bEnterDesktop = FALSE;
+		OnTaskbarSetWindowProc(uMsg);
 		OnTaskbarShowEdgeui((BOOL)wParam);
 		break;
 	default:
@@ -428,54 +531,45 @@ static LRESULT CALLBACK TaskbarProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM 
 
 void OnTaskbarEnterDesktop()
 {
-	if (fEnterDesktop)
+	if (bEnterDesktop)
 	{
-		fEnterDesktop = FALSE;
 		SetForegroundWindow(hTaskbarWnd);
+		if (GetForegroundWindow() == hTaskbarWnd)
+			bEnterDesktop = FALSE;
 	}
 }
 
-void OnTaskbarSetWindowProc()
+void OnTaskbarSetWindowProc(UINT uMsg)
 {
-	HWND hwnd;
+	if (!hProgmanWnd)
+		hProgmanWnd = FindWindowEx(NULL, NULL, TEXT("Progman"), NULL);
 
-	if (!wpOrigProgmanProc)
+	if (uMsg == 0x0590)
 	{
-		hProgmanWnd = GetShellWindow();
-		if (!hProgmanWnd)
-			return;
-		
-		wpOrigProgmanProc = (WNDPROC)SetWindowLongPtr(hProgmanWnd,
-			GWLP_WNDPROC, (LONG_PTR)ProgmanProc);
-
-		hwnd = FindWindowEx(hProgmanWnd, NULL, TEXT("SHELLDLL_DefView"), NULL);
-		if (hwnd)
-			hSyslistWnd = FindWindowEx(hwnd, NULL, TEXT("SysListView32"), NULL);
-
-		if (fPreShowDesktop)
+		if (!hOrigStartWnd && hProgmanWnd)
 			PostMessage(hProgmanWnd, 0x045c, 3, 7); //win8.0 pre-show desktop
 
-		if (fDisableMetro)
-		{
+		if (bDisableMetro)
 			PostMessage(hTaskbarWnd, 0x0574, 2, 0); //show taskbar and desktop
-			PostMessage(hTaskbarWnd, 0x05ba, 0, 0); //enable show desktop and open windows
-		}
 	}
 
-	if (fDisableMetro && !wpOrigNetworkProc)
+	if (!wpOrigProgmanProc && hProgmanWnd)
 	{
-		hNetworkWnd = FindWindowEx(NULL, NULL, NULL, TEXT("Network Flyout"));
-		if (!hNetworkWnd)
-			return;
-
-		wpOrigNetworkProc = (WNDPROC)SetWindowLongPtr(hNetworkWnd,
-			GWLP_WNDPROC, (LONG_PTR)NetworkProc);
+		wpOrigProgmanProc = (WNDPROC)SetWindowLongPtr(hProgmanWnd,
+			GWLP_WNDPROC, (LONG_PTR)ProgmanProc);
 	}
-	
-	OnTaskbarShowEdgeui(FALSE);
+
+	if (!wpOrigTrayNetworkProc && bDisableMetro)
+	{
+		if (!hTrayNetworkWnd)
+			hTrayNetworkWnd = FindWindowEx(NULL, NULL, NULL, TEXT("Network Flyout"));
+		if (hTrayNetworkWnd)
+			wpOrigTrayNetworkProc = (WNDPROC)SetWindowLongPtr(hTrayNetworkWnd,
+				GWLP_WNDPROC, (LONG_PTR)TrayNetworkProc);
+	}
 }
 
-void OnTaskbarShowEdgeui(BOOL fShow)
+void OnTaskbarShowEdgeui(BOOL bShow)
 {
 	HWND hwnd;
 	HWND hpar;
@@ -497,7 +591,7 @@ void OnTaskbarShowEdgeui(BOOL fShow)
 		l = GetWindowLongPtr(hwnd, GWL_EXSTYLE);
 		if (l)
 		{
-			if (fShow)
+			if (bShow)
 				l ^= WS_EX_TRANSPARENT;
 			else
 				l |= WS_EX_TRANSPARENT;
@@ -528,12 +622,12 @@ static LRESULT CALLBACK ProgmanProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM 
 }
 
 //
-// Network
+// TrayNetwork
 //
-static LRESULT CALLBACK NetworkProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+static LRESULT CALLBACK TrayNetworkProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
+	static TCHAR *psz;
 	DWORD dw;
-	static TCHAR *psz = NULL;
 
 	dw = LOWORD(lParam);
 	if (dw == WM_LBUTTONDOWN)
@@ -551,27 +645,49 @@ static LRESULT CALLBACK NetworkProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM 
 		return 0;
 	}
 
-	return CallWindowProc(wpOrigNetworkProc, hWnd, uMsg, wParam, lParam);
+	return CallWindowProc(wpOrigTrayNetworkProc, hWnd, uMsg, wParam, lParam);
 }
 
 //
-// TrayShowDesktop
+// TrayDesktop
 //
-static LRESULT CALLBACK TrayShowDesktopProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+static LRESULT CALLBACK TrayDesktopProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
+	static BOOL bmouse;
+	static BOOL bbutton;
 	HDC hdc;
 	PAINTSTRUCT ps;
-	HWND htray;
 
-	if (uMsg == WM_PAINT && fHideTrayShowDesktop)
+	if (dwThemeMode < 2) switch (uMsg)
 	{
+	case WM_PAINT:
 		hdc = BeginPaint(hWnd, &ps);
-		htray = GetParent(hWnd);
-		SendMessage(htray, WM_ERASEBKGND, (WPARAM)hdc, 0);
-		SendMessage(htray, WM_PRINTCLIENT, (WPARAM)hdc, PRF_CLIENT);
-		EndPaint(hWnd, &ps);
-		return 0;
+		if (hdc)
+		{
+			DrawThemeParentBackground(hWnd, hdc, &ps.rcPaint);
+			if (bbutton)
+				FillColor(hdc, &ps.rcPaint, TRUE, 3);
+			else if (bmouse)
+				FillColor(hdc, &ps.rcPaint, TRUE, 2);
+			EndPaint(hWnd, &ps);
+			return 0;
+		}
+		break;
+	case WM_MOUSEMOVE:
+		bmouse = TRUE;
+		break;
+	case WM_MOUSELEAVE:
+		bmouse = FALSE;
+		break;
+	case WM_LBUTTONDOWN:
+		bbutton = TRUE;
+		break;
+	case WM_LBUTTONUP:
+		bbutton = FALSE;
+		break;
+	default:
+		break;
 	}
 
-	return CallWindowProc(wpOrigTrayShowDesktopProc, hWnd, uMsg, wParam, lParam);
+	return CallWindowProc(wpOrigTrayDesktopProc, hWnd, uMsg, wParam, lParam);
 }

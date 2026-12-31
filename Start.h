@@ -1,10 +1,5 @@
 #pragma once
 
-#include <Windows.h>
-#include <Uxtheme.h>
-
-#pragma comment(lib, "uxtheme.lib")
-
 
 HRESULT CreateStart(HWND hWnd);
 void ShowStart(BOOL fShow, DWORD dwBandID);

@@ -1,3 +1,4 @@
+#include <Windows.h>
 #include "ClassFactory.h"
 #include "DeskBand.h"
 

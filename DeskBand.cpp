@@ -1,3 +1,4 @@
+#include <Windows.h>
 #include "DeskBand.h"
 #include "Start.h"
 
@@ -113,7 +114,7 @@ STDMETHODIMP CDeskBand::GetBandInfo(DWORD dwBandID, DWORD dwViewMode, DESKBANDIN
 {
 	m_dwBandID = dwBandID;
 
-	return S_OK;
+	return E_NOTIMPL;
 }
 
 //
@@ -184,7 +185,7 @@ STDMETHODIMP CDeskBand::SetSite(IUnknown *pUnkSite)
 	IOleWindow *pow;
 	HWND hwnd;
 
-	hr = E_FAIL;
+	hr = S_OK;
 	if (pUnkSite)
 	{
 		hr = pUnkSite->QueryInterface(IID_IOleWindow, (void **)&pow);
@@ -200,9 +201,9 @@ STDMETHODIMP CDeskBand::SetSite(IUnknown *pUnkSite)
 	return hr;
 }
 
-STDMETHODIMP CDeskBand::GetSite(REFIID, void **ppvSite)
+STDMETHODIMP CDeskBand::GetSite(REFIID riid, void **ppvSite)
 {
 	*ppvSite = NULL;
 
-	return E_NOTIMPL;
+	return E_FAIL;
 }
